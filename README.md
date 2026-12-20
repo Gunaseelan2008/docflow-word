@@ -137,8 +137,6 @@ docflow-word/
 │   ├── app.json
 │   ├── eas.json
 │   └── package.json
-├── n8n-workflows/
-│   └── ai-writer-workflow.json # Optional self-hosted n8n -> Gemini webhook workflow
 ├── LICENSE                     # MIT License
 └── README.md
 ```

@@ -37,11 +37,18 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses > /dev/null || true
+      - name: Verify preinstalled Android SDK & accept licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "${GITHUB_ENV}"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "${GITHUB_ENV}"
+          SDKMANAGER=$(find "${SDK_ROOT}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "${SDKMANAGER}" ]; then
+            echo "$(dirname "${SDKMANAGER}")" >> "${GITHUB_PATH}"
+            yes | "${SDKMANAGER}" --licenses > /dev/null || true
+          fi
+          echo "Using ANDROID_HOME=${SDK_ROOT}"
+          ls -la "${SDK_ROOT}"
 
       - name: Install JS dependencies & verify TypeScript
         working-directory: mobile-app

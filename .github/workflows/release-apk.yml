@@ -1,0 +1,138 @@
+name: Build & Release Android APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build Release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/ndk/25* || true
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: mobile-app/package-lock.json
+
+      - name: Setup Temurin JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          cache: 'gradle'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses > /dev/null || true
+
+      - name: Install JS dependencies & verify TypeScript
+        working-directory: mobile-app
+        run: |
+          npm ci
+          npx tsc --noEmit
+
+      - name: Expo Prebuild (Android)
+        working-directory: mobile-app
+        env:
+          CI: '1'
+        run: npx expo prebuild --platform android --clean --no-install
+
+      - name: Configure Gradle for CI Release Build
+        working-directory: mobile-app/android
+        run: |
+          node << 'EOF'
+          const fs = require('fs');
+          const p = 'gradle.properties';
+          let txt = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '';
+          const setProp = (k, v) => {
+            const escaped = k.replace(/\./g, '\\.');
+            const re = new RegExp('^' + escaped + '=.*$', 'm');
+            if (re.test(txt)) txt = txt.replace(re, `${k}=${v}`);
+            else txt = txt.replace(/\s*$/, '') + `\n${k}=${v}\n`;
+          };
+          setProp('org.gradle.jvmargs', '-Xmx6144m -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8');
+          setProp('reactNativeArchitectures', 'arm64-v8a,armeabi-v7a');
+          setProp('android.useAndroidX', 'true');
+          fs.writeFileSync(p, txt);
+          EOF
+          cat gradle.properties
+
+      - name: Assemble Release APK
+        working-directory: mobile-app/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Package APK & SHA-256 checksum
+        id: pkg
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+          else
+            VERSION="v1.0.0-${GITHUB_SHA::7}"
+          fi
+          APK_NAME="DocFlow-Word-${VERSION}.apk"
+          cp mobile-app/android/app/build/outputs/apk/release/app-release.apk "${APK_NAME}"
+          sha256sum "${APK_NAME}" > "${APK_NAME}.sha256"
+          echo "apk_name=${APK_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          ls -lh "${APK_NAME}" "${APK_NAME}.sha256"
+          cat "${APK_NAME}.sha256"
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DocFlow-Word-APK
+          path: |
+            ${{ steps.pkg.outputs.apk_name }}
+            ${{ steps.pkg.outputs.apk_name }}.sha256
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: DocFlow Word ${{ github.ref_name }}
+          generate_release_notes: true
+          body: |
+            ## DocFlow Word ${{ github.ref_name }} — Production Android APK
+
+            Download **`${{ steps.pkg.outputs.apk_name }}`** below to install on your Android phone or tablet.
+
+            ### Highlights
+            - MS Word-style 7-tab top ribbon & floating keyboard toolbar
+            - Multi-page A4 / Letter / Legal print layout with pinch-to-zoom (`50%`–`220%`), smart nested list splitting & keep-with-next headings
+            - Rich formatting: 21 fonts, tables, images, shapes, callouts, comments & freehand drawing
+            - Universal Multi-Provider AI (Gemini, OpenAI, Claude, Groq, OpenRouter, DeepSeek, Grok & Custom) — prompt-first **Enhance** sheet that never consumes tokens automatically
+            - Native PDF & editable `.docx` export with table header contrast protection
+            - Offline-first `AsyncStorage` auto-save & starter templates
+
+            ### Install
+            1. Download `${{ steps.pkg.outputs.apk_name }}` on your Android device.
+            2. Open the file and allow **Install unknown apps** if prompted.
+            3. Tap **Install**.
+
+            *(SHA-256 checksum attached in `${{ steps.pkg.outputs.apk_name }}.sha256`.)*
+          files: |
+            ${{ steps.pkg.outputs.apk_name }}
+            ${{ steps.pkg.outputs.apk_name }}.sha256

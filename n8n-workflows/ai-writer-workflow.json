@@ -1,0 +1,203 @@
+{
+  "name": "Handle Document AI Assist Requests",
+  "nodes": [
+    {
+      "parameters": {
+        "multipleMethods": false,
+        "httpMethod": "POST",
+        "path": "ai-assist",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "b1a2c3d4-e5f6-47a8-9b0c-1d2e3f4a5b01",
+      "name": "Receive AI Assist Request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.3,
+      "position": [
+        240,
+        300
+      ],
+      "webhookId": "8f3d2e1c-4b5a-49c8-8d7e-6f5a4b3c2d1e",
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "AI Assist Header Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const incoming = $input.first()?.json ?? {};\nconst body = incoming.body && typeof incoming.body === 'object' ? incoming.body : incoming;\n\nconst rawText = body.text;\nconst rawAction = body.action;\n\nif (typeof rawText !== 'string' || rawText.trim().length === 0) {\n  throw new Error('VALIDATION_ERROR: \"text\" is required and must be a non-empty string.');\n}\n\nconst text = rawText.trim();\nif (text.length > 50000) {\n  throw new Error('VALIDATION_ERROR: \"text\" exceeds the maximum length of 50,000 characters.');\n}\n\nconst allowedActions = ['rewrite', 'summarize', 'grammar'];\nif (typeof rawAction !== 'string' || !allowedActions.includes(rawAction)) {\n  throw new Error('VALIDATION_ERROR: \"action\" must be one of: rewrite, summarize, grammar.');\n}\n\nconst instructionsByAction = {\n  rewrite: 'Rewrite the following text to improve clarity, flow, and professional tone while preserving its original meaning and paragraph structure. Return ONLY the rewritten text without any introductory remarks, markdown code fences, or explanations.',\n  summarize: 'Provide a clear, concise summary of the following text capturing its key points. Return ONLY the summary text without any introductory remarks, markdown code fences, or explanations.',\n  grammar: 'Fix all grammar, spelling, punctuation, and phrasing errors in the following text while keeping the original voice, meaning, and paragraph structure intact. Return ONLY the corrected text without any introductory remarks, markdown code fences, or explanations.'\n};\n\nconst prompt = `${instructionsByAction[rawAction]}\\n\\n---\\n${text}`;\n\nreturn [{ json: { text, action: rawAction, prompt } }];"
+      },
+      "id": "b1a2c3d4-e5f6-47a8-9b0c-1d2e3f4a5b02",
+      "name": "Validate & Build Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        300
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ { contents: [{ role: 'user', parts: [{ text: $('Validate & Build Prompt').item.json.prompt }] }] } }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "b1a2c3d4-e5f6-47a8-9b0c-1d2e3f4a5b03",
+      "name": "Call Gemini Flash API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        800,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "googlePalmApi": {
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const response = $input.first()?.json ?? {};\n\nif (response.promptFeedback?.blockReason) {\n  throw new Error(`UPSTREAM_ERROR: Content was blocked by Gemini safety filter (${response.promptFeedback.blockReason}).`);\n}\n\nconst candidate = response.candidates?.[0];\nif (!candidate) {\n  throw new Error('UPSTREAM_ERROR: Gemini returned no completion candidates.');\n}\n\nif (candidate.finishReason && ['SAFETY', 'RECITATION', 'PROHIBITED_CONTENT', 'BLOCKLIST'].includes(candidate.finishReason)) {\n  throw new Error(`UPSTREAM_ERROR: Generation stopped due to ${candidate.finishReason}.`);\n}\n\nconst parts = candidate.content?.parts ?? [];\nconst extracted = parts\n  .map((part) => (typeof part.text === 'string' ? part.text : ''))\n  .join('')\n  .trim();\n\nif (!extracted) {\n  throw new Error('UPSTREAM_ERROR: Gemini returned an empty text response.');\n}\n\nreturn [{ json: { result: extracted } }];"
+      },
+      "id": "b1a2c3d4-e5f6-47a8-9b0c-1d2e3f4a5b04",
+      "name": "Extract Gemini Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1080,
+        200
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: true, result: $('Extract Gemini Text').item.json.result } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "b1a2c3d4-e5f6-47a8-9b0c-1d2e3f4a5b05",
+      "name": "Respond Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1360,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ (() => {\n  const rawErr = typeof $json.error === 'string'\n    ? $json.error\n    : ($json.error?.message || $json.message || 'AI request failed.');\n  if (rawErr.includes('VALIDATION_ERROR:')) {\n    return { success: false, error: rawErr.split('VALIDATION_ERROR:')[1].trim() };\n  }\n  if (rawErr.includes('UPSTREAM_ERROR:')) {\n    return { success: false, error: rawErr.split('UPSTREAM_ERROR:')[1].trim() };\n  }\n  if (/429|quota|rate limit/i.test(rawErr)) {\n    return { success: false, error: 'Gemini API rate limit exceeded. Please wait a moment and try again.' };\n  }\n  if (/401|403|api key|permission|unauthenticated/i.test(rawErr)) {\n    return { success: false, error: 'Gemini API authentication failed. Verify the Google Gemini API credential in n8n.' };\n  }\n  if (/timeout|ETIMEDOUT|ECONNABORTED/i.test(rawErr)) {\n    return { success: false, error: 'Gemini API request timed out.' };\n  }\n  return { success: false, error: 'Failed to process AI request.' };\n})() }}",
+        "options": {
+          "responseCode": "={{ (() => {\n  const rawErr = typeof $json.error === 'string'\n    ? $json.error\n    : ($json.error?.message || $json.message || '');\n  if (rawErr.includes('VALIDATION_ERROR:')) return 400;\n  if (/429|quota|rate limit/i.test(rawErr)) return 429;\n  if (/timeout|ETIMEDOUT|ECONNABORTED/i.test(rawErr)) return 504;\n  return 502;\n})() }}"
+        }
+      },
+      "id": "b1a2c3d4-e5f6-47a8-9b0c-1d2e3f4a5b06",
+      "name": "Respond Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1120,
+        440
+      ]
+    }
+  ],
+  "connections": {
+    "Receive AI Assist Request": {
+      "main": [
+        [
+          {
+            "node": "Validate & Build Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Build Prompt": {
+      "main": [
+        [
+          {
+            "node": "Call Gemini Flash API",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Gemini Flash API": {
+      "main": [
+        [
+          {
+            "node": "Extract Gemini Text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Gemini Text": {
+      "main": [
+        [
+          {
+            "node": "Respond Success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
